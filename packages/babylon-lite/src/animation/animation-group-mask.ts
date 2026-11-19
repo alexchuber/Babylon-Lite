@@ -14,9 +14,9 @@ import { F32 } from "../engine/typed-arrays.js";
 
 /** Mode controlling how an {@link AnimationGroupMask} filters targets. */
 export enum AnimationGroupMaskMode {
-    /** Only the listed target names animate; every other target stays at its bind/rest pose. */
+    /** Only listed target names animate; other TRS targets use rest pose and morph weights hold. */
     Include = 0,
-    /** Every target animates except the listed names (which stay at their bind/rest pose). */
+    /** Listed TRS targets use rest pose and listed morph weights hold; other targets animate. */
     Exclude = 1,
 }
 
@@ -26,10 +26,9 @@ export enum AnimationGroupMaskMode {
  *
  * A target is identified by its node/bone name or individual morph target name. A node
  * name selects all morph weights on that node; a morph name selects that weight only.
- * The same mask can be
- * reused across animation groups whose targets are named the same way. Matching is exact
- * and case-sensitive. Masked-out targets are left untouched and therefore stay at their
- * bind/rest pose (matching Babylon.js, which pauses those targets).
+ * The same mask can be reused across groups whose targets have the same names.
+ * Matching is exact and case-sensitive. Masked TRS channels use the bind/rest pose;
+ * masked morph weights keep their current values.
  *
  * Pure state: create with {@link createAnimationGroupMask} and read membership with
  * {@link animationGroupMaskRetainsTarget}. To change an active mask, toggle `mode` or
@@ -55,7 +54,7 @@ export interface AnimationGroupMask {
  * retained when it is listed; in Exclude mode a name is retained when it is NOT listed.
  * A disabled mask retains every name.
  * @param mask - The mask to query.
- * @param name - The target (node/bone) name to test.
+ * @param name - The node/bone or individual morph target name to test.
  * @returns True if a target with this name should animate, false if it is masked out.
  */
 export function animationGroupMaskRetainsTarget(mask: AnimationGroupMask, name: string): boolean {
@@ -65,8 +64,7 @@ export function animationGroupMaskRetainsTarget(mask: AnimationGroupMask, name: 
     return (mask.names.indexOf(name) !== -1) === (mask.mode === AnimationGroupMaskMode.Include);
 }
 
-/** Resolver installed into the animation controller: fills `out[i]=1` for every node
- *  index `i` whose channels must be skipped (masked out), `0` for retained nodes. */
+/** Resolve node skip flags for TRS/pointer channels and return the packed morph sample merger. */
 function resolveAnimationMask(
     mask: AnimationGroupMask,
     nodeNames: readonly (string | undefined)[],

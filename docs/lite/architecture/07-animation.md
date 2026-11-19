@@ -229,10 +229,10 @@ Focused coverage drives `createAnimationGroups`, `createAnimationGroupMask`, and
 an unnamed node, node aliases, exclusion, disabled masks, replacement names, and
 independently named primitive bindings.
 
-An optional include/exclude filter attached to a group via `group.mask`. When set, only the
-targets the mask **retains** animate; masked-out targets stay at their bind/rest pose (matching
-Babylon.js, which pauses those targets). Targets are matched by glTF node / bone **name** (exact,
-case-sensitive). Fully opt-in: the first call to `createAnimationGroupMask` is what activates the
+An optional include/exclude filter attached to a group via `group.mask`. Only the retained
+targets animate. Masked TRS channels use the bind/rest pose; masked morph weights hold their
+current values. Node/bone and individual morph names use exact, case-sensitive matching.
+Fully opt-in: the first call to `createAnimationGroupMask` is what activates the
 controller's masking path, so animated scenes that never create a mask pay zero bundle bytes.
 
 ```typescript
@@ -243,7 +243,7 @@ export enum AnimationGroupMaskMode {
 
 export interface AnimationGroupMask {
     mode: AnimationGroupMaskMode;
-    names: string[]; // target (node/bone) names
+    names: string[]; // node/bone or individual morph target names
     disabled: boolean; // when true the mask is ignored (everything animates)
 }
 
