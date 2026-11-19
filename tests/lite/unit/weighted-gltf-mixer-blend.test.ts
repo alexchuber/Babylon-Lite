@@ -12,10 +12,12 @@ import { createAnimationManager, updateAnimationManager } from "../../../package
 import type { AnimationManager } from "../../../packages/babylon-lite/src/animation/animation-manager";
 import { addAnimationGroup } from "../../../packages/babylon-lite/src/animation/animation-group-task";
 import type { AnimationGltfMixer, AnimationGroup } from "../../../packages/babylon-lite/src/animation/animation-group";
+import { createAnimationGroups, playAnimation, stopAnimation } from "../../../packages/babylon-lite/src/animation/animation-group";
+import { crossFadeAnimationGroups } from "../../../packages/babylon-lite/src/animation/animation-weight-fade";
 import { enableAnimationBlending, setAnimationAdditive } from "../../../packages/babylon-lite/src/animation/weighted-gltf-mixer";
 import { AnimationGroupMaskMode, createAnimationGroupMask } from "../../../packages/babylon-lite/src/animation/animation-group-mask";
-import { INTERP_LINEAR, PATH_ROTATION, PATH_SCALE } from "../../../packages/babylon-lite/src/animation/types";
-import type { AnimationClip, NodeRest, SkeletonBinding, SkeletonData } from "../../../packages/babylon-lite/src/animation/types";
+import { INTERP_LINEAR, PATH_ROTATION, PATH_SCALE, PATH_WEIGHTS } from "../../../packages/babylon-lite/src/animation/types";
+import type { AnimationClip, MorphBinding, MorphTargetData, NodeRest, SkeletonBinding, SkeletonData } from "../../../packages/babylon-lite/src/animation/types";
 import { enableBoneControl } from "../../../packages/babylon-lite/src/skeleton/bone-control";
 import type { BoneOverride } from "../../../packages/babylon-lite/src/skeleton/bone-control";
 import type { EngineContext } from "../../../packages/babylon-lite/src/engine/engine";
@@ -113,6 +115,113 @@ function boneDiagonal(binding: SkeletonBinding): number[] {
     const m = binding.boneMatrices;
     return [m[0]!, m[5]!, m[10]!, m[15]!];
 }
+
+function morphFixture() {
+    const count = 22;
+    const makeClip = (name: string, value: number): AnimationClip => ({
+        name,
+        duration: 1,
+        channels: [{ samplerIdx: 0, nodeIdx: 0, path: PATH_WEIGHTS }],
+        samplers: [{ input: new Float32Array([0, 1]), output: new Float32Array(count * 2).fill(value), interpolation: INTERP_LINEAR }],
+    });
+    const bindings: MorphBinding[] = [0, 1].map(() => ({ nodeIdx: 0, targetCount: count, weights: new Float32Array(count).fill(0.2), weightsBuffer: {} as GPUBuffer }));
+    const groups = createAnimationGroups({
+        clips: [makeClip("a", 0.4), makeClip("b", 0.8)],
+        nodes: [createRestNode()],
+        skeletons: [],
+        morphBindings: bindings,
+        nodeTargets: [],
+        nodeNames: ["face"],
+        excludedNodeIndices: new Set(),
+    });
+    const writeBuffer = vi.fn();
+    const engine = { _device: { queue: { writeBuffer } } } as unknown as EngineContext;
+    const manager = createAnimationManager({ engine });
+    enableAnimationBlending(manager);
+    for (const group of groups) {
+        addAnimationGroup(manager, group);
+        playAnimation(group);
+    }
+    return { bindings, groups, manager, writeBuffer, count };
+}
+
+describe("weighted glTF morph channels", () => {
+    it("blends more than sixteen weights and publishes once per primitive", () => {
+        const { bindings, groups, manager, writeBuffer, count } = morphFixture();
+        groups[0]!.weight = 0.25;
+        groups[1]!.weight = 0.75;
+        updateAnimationManager(manager, 250);
+        for (const binding of bindings) {
+            expect(binding.weights).toHaveLength(count);
+            for (const value of binding.weights) {
+                expect(value).toBeCloseTo(0.7);
+            }
+        }
+        expect(writeBuffer).toHaveBeenCalledTimes(2);
+        expect(writeBuffer).toHaveBeenCalledWith(bindings[0]!.weightsBuffer, 16, expect.any(ArrayBuffer), 0, count * 4);
+    });
+
+    it("keeps morph output continuous through a crossfade and its direct-playback endpoint", () => {
+        const { bindings, groups, manager } = morphFixture();
+        groups[1]!.weight = 0;
+        crossFadeAnimationGroups(manager, groups[0]!, groups[1]!, { durationMs: 1000 });
+        updateAnimationManager(manager, 500);
+        expect(bindings[0]!.weights[21]).toBeCloseTo(0.6);
+        updateAnimationManager(manager, 500);
+        expect(bindings[0]!.weights[21]).toBeCloseTo(0.8);
+        stopAnimation(groups[0]!);
+        updateAnimationManager(manager, 16);
+        expect(bindings[0]!.weights[21]).toBeCloseTo(0.8);
+    });
+
+    it("honors masks and adds a reference-relative morph delta without accumulating across ticks", () => {
+        const { bindings, groups, manager } = morphFixture();
+        const base = groups[0]!;
+        base.weight = 0.25;
+        base.mask = createAnimationGroupMask(["face"], AnimationGroupMaskMode.Exclude);
+        const additive = groups[1]!;
+        const output = additive._gltfMixer![0].samplers[0]!.output;
+        output.fill(0.4, 0, 22);
+        additive.weight = 0.5;
+        additive.isPlaying = false;
+        additive.currentTime = 0.5;
+        setAnimationAdditive(additive, { referenceTime: 0 });
+        updateAnimationManager(manager, 0);
+        expect(bindings[0]!.weights[21]).toBeCloseTo(0.3);
+        updateAnimationManager(manager, 0);
+        expect(bindings[0]!.weights[21]).toBeCloseTo(0.3);
+        base.mask.disabled = true;
+        updateAnimationManager(manager, 0);
+        expect(bindings[0]!.weights[21]).toBeCloseTo(0.2);
+    });
+
+    it("leaves caller weights alone when every group is stopped", () => {
+        const { bindings, groups, manager, writeBuffer } = morphFixture();
+        groups.forEach(stopAnimation);
+        bindings[0]!.weights.fill(0.9);
+        updateAnimationManager(manager, 16);
+        expect(bindings[0]!.weights[21]).toBeCloseTo(0.9);
+        expect(writeBuffer).not.toHaveBeenCalled();
+    });
+
+    it("skips disposed primitive uploads and uses a recovered runtime buffer", () => {
+        const { bindings, groups, manager, writeBuffer } = morphFixture();
+        const runtime = bindings.map((binding) => ({ weightsBuffer: binding.weightsBuffer, _disposed: false }) as MorphTargetData);
+        bindings.forEach((binding, index) => {
+            bindings[index] = { ...binding, runtimeMorphTargets: runtime[index] };
+        });
+        groups[0]!.weight = groups[1]!.weight = 0.5;
+        updateAnimationManager(manager, 16);
+        writeBuffer.mockClear();
+        runtime[0]!._disposed = true;
+        const recoveredBuffer = {} as GPUBuffer;
+        Object.assign(runtime[1]!, { weightsBuffer: recoveredBuffer });
+        updateAnimationManager(manager, 16);
+        expect(writeBuffer).toHaveBeenCalledTimes(1);
+        expect(writeBuffer.mock.calls[0]![0]).toBe(recoveredBuffer);
+        expect(bindings[1]!.weights[21]).toBeCloseTo(0.6);
+    });
+});
 
 describe("weighted glTF mixer — bone overrides and masks", () => {
     beforeEach(() => {

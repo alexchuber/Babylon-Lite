@@ -583,7 +583,11 @@ applied. Track easing never changes group weights or cross-fade timing.
 
 Weighted glTF skeleton blending is kept behind the generic `enableAnimationBlending(manager)` opt-in so manual-only or direct glTF playback does not load the skeletal mixer. Once enabled, groups sharing the same parsed glTF node array are evaluated into one mixed TRS pose and each affected skeleton uploads its bone texture once per update.
 
-The default blend semantics match Babylon.js weights: translation and scale use weighted sums, rotation uses weighted quaternion accumulation with hemisphere correction and final normalization, and weights are not normalized. The current glTF mixer covers skeleton TRS channels; morph target blending is planned as a follow-on mixer pass.
+The existing blend semantics use weighted sums for translation, scale, and morph weights; rotation uses weighted quaternion accumulation with hemisphere correction and final normalization. Weights are not normalized. This is Lite's current sum-based policy, not Babylon.js's original-value remainder policy.
+
+The glTF mixer metadata carries optional morph bindings after the clip, node, and skeleton entries. Mixer scratch groups bindings by glTF node and allocates sample, reference, base-weight, and output vectors sized to that node's target count (no four- or sixteen-target cap). A normal weight channel starts a weighted sum; an additive channel adds `(sample - reference) * group.weight`. Without a contributing normal channel, additive morphs start from the weights captured when that mixer target is created. Masks apply to the channel's node name, matching native glTF playback. Untouched or entirely masked morph nodes are not uploaded.
+
+After all groups accumulate, copy each active node's final vector to every primitive's CPU weights and upload each live primitive once, after its immutable 16-byte buffer header. Read the current runtime buffer when available so recovery replacement remains valid. Stopped groups never contribute; disposed morph buffers never receive GPU writes.
 
 Additive groups are marked with `setAnimationAdditive(group, { referenceFrame })`. The mixer evaluates override/base groups first, then applies additive deltas in manager order before the single skeleton upload. Translation and scale add `sample - reference` by weight; rotations compute `reference^-1 * sample`, multiply that delta onto the base rotation, then slerp from base to the delta-applied rotation by the additive weight.
 

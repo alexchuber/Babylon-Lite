@@ -4,8 +4,8 @@ import type { AnimationGltfMixer, AnimationGroup } from "./animation-group.js";
 import { ANIMATION_GROUP_TASK_CATEGORY, getAnimationGroupOwner, getAnimationGroups } from "./animation-group-task.js";
 import { setAnimationTaskCategoryHandler } from "./animation-manager.js";
 import type { AnimationManager } from "./animation-manager.js";
-import type { NodeRest, SkeletonBinding } from "./types.js";
-import { PATH_ROTATION, PATH_SCALE, PATH_TRANSLATION } from "./types.js";
+import type { MorphBinding, NodeRest, SkeletonBinding } from "./types.js";
+import { PATH_ROTATION, PATH_SCALE, PATH_TRANSLATION, PATH_WEIGHTS } from "./types.js";
 import { evaluateSampler } from "./evaluate.js";
 import { composeMat4IntoBuffer } from "../math/compose-mat4-into-buffer.js";
 import { multiplyMat4IntoBuffer } from "../math/multiply-mat4-into-buffer.js";
@@ -35,6 +35,7 @@ export function _installPropertyMixerHandler(
 const GLTF_CLIP = 0;
 const GLTF_NODES = 1;
 const GLTF_SKELETONS = 2;
+const GLTF_MORPHS = 3;
 const TRS_STRIDE = 12;
 const T_OFF = 0;
 const R_OFF = 3;
@@ -46,6 +47,16 @@ const S_OFF = 7;
 const ROOT_TRANSFORM = new F32([_rightHanded ? 1 : -1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1]);
 
 const _boneTmp = new F32(16);
+
+interface WeightedMorphTarget {
+    readonly bindings: MorphBinding[];
+    readonly base: Float32Array;
+    readonly weights: Float32Array;
+    readonly sample: Float32Array;
+    readonly reference: Float32Array;
+    active: boolean;
+    weighted: boolean;
+}
 
 interface WeightedGltfTarget {
     readonly nodes: readonly NodeRest[];
@@ -65,6 +76,8 @@ interface WeightedGltfTarget {
     readonly tWeight: Float32Array;
     readonly rWeight: Float32Array;
     readonly sWeight: Float32Array;
+    readonly morphs: readonly WeightedMorphTarget[];
+    readonly morphsByNode: readonly (WeightedMorphTarget | undefined)[];
     active: boolean;
 }
 
@@ -206,6 +219,10 @@ function resetWeightedGltfTarget(target: WeightedGltfTarget): void {
     target.tWeight.fill(0);
     target.rWeight.fill(0);
     target.sWeight.fill(0);
+    for (const morph of target.morphs) {
+        morph.active = morph.weighted = false;
+        morph.weights.set(morph.base);
+    }
     resetTarget(target);
     // Apply opt-in bone overrides on top of the rest pose, BEFORE accumulation so animated
     // components overwrite them while untouched or masked-out components keep the override —
@@ -252,6 +269,25 @@ function getTarget(scratch: WeightedGltfScratch, mixer: AnimationGltfMixer): Wei
         // Bone overrides ride on the shared runtime skeleton (stamped by enableBoneControl).
         // Undefined unless bone control is active, so blend-only scenes pay nothing.
         const overrides = skeletons.length > 0 ? skeletons[0]!.runtimeSkeleton?._overrides : undefined;
+        const morphs: WeightedMorphTarget[] = [];
+        const morphsByNode: (WeightedMorphTarget | undefined)[] = [];
+        for (const binding of mixer[GLTF_MORPHS] ?? []) {
+            let morph = morphsByNode[binding.nodeIdx];
+            if (!morph) {
+                morph = {
+                    bindings: [],
+                    base: new F32(binding.weights),
+                    weights: new F32(binding.targetCount),
+                    sample: new F32(binding.targetCount),
+                    reference: new F32(binding.targetCount),
+                    active: false,
+                    weighted: false,
+                };
+                morphsByNode[binding.nodeIdx] = morph;
+                morphs.push(morph);
+            }
+            morph.bindings.push(binding);
+        }
         target = {
             nodes,
             skeletons,
@@ -264,6 +300,8 @@ function getTarget(scratch: WeightedGltfScratch, mixer: AnimationGltfMixer): Wei
             tWeight: new F32(numNodes),
             rWeight: new F32(numNodes),
             sWeight: new F32(numNodes),
+            morphs,
+            morphsByNode,
             active: false,
         };
         scratch.targets.set(nodes, target);
@@ -334,6 +372,19 @@ function accumulateAdditiveGroup(scratch: WeightedGltfScratch, group: AnimationG
                 quatRefInverseTimesSample(scratch.delta, scratch.reference, scratch.sample);
                 applyAdditiveQuaternion(target.trs, base + R_OFF, scratch.delta, weight);
                 break;
+            case PATH_WEIGHTS: {
+                const morph = target.morphsByNode[nodeIdx];
+                if (morph) {
+                    const count = morph.weights.length;
+                    evaluateSampler(sampler, t, count, false, morph.sample, 0);
+                    evaluateSampler(sampler, additive.referenceTime, count, false, morph.reference, 0);
+                    for (let i = 0; i < count; i++) {
+                        morph.weights[i] = morph.weights[i]! + (morph.sample[i]! - morph.reference[i]!) * weight;
+                    }
+                    morph.active = true;
+                }
+                break;
+            }
         }
     }
 }
@@ -410,6 +461,22 @@ function accumulateGroup(manager: AnimationManager, scratch: WeightedGltfScratch
                     weight / (accumulatedWeight + weight)
                 );
                 target.rWeight[nodeIdx] = accumulatedWeight + weight;
+                break;
+            }
+            case PATH_WEIGHTS: {
+                const morph = target.morphsByNode[nodeIdx];
+                if (morph) {
+                    const count = morph.weights.length;
+                    evaluateSampler(sampler, t, count, false, morph.sample, 0);
+                    if (!morph.weighted) {
+                        morph.weights.fill(0);
+                        morph.weighted = true;
+                    }
+                    for (let i = 0; i < count; i++) {
+                        morph.weights[i] = morph.weights[i]! + morph.sample[i]! * weight;
+                    }
+                    morph.active = true;
+                }
                 break;
             }
         }
@@ -520,6 +587,17 @@ function uploadTarget(manager: AnimationManager, target: WeightedGltfTarget): vo
 
         const texWidth = skel.boneCount * 4;
         device.queue.writeTexture({ texture: skel.boneTexture }, boneData.buffer, { bytesPerRow: texWidth * 16 }, { width: texWidth, height: 1 });
+    }
+    for (const morph of target.morphs) {
+        if (!morph.active) {
+            continue;
+        }
+        for (const binding of morph.bindings) {
+            binding.weights.set(morph.weights);
+            if (!binding.runtimeMorphTargets?._disposed) {
+                device.queue.writeBuffer(binding.runtimeMorphTargets?.weightsBuffer ?? binding.weightsBuffer, 16, morph.weights.buffer, 0, morph.weights.byteLength);
+            }
+        }
     }
 }
 
