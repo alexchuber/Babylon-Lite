@@ -27,7 +27,7 @@ type AnimationMaskResolver = (
     out: Uint8Array,
     numNodes: number,
     morphBindings: readonly MorphBinding[]
-) => (binding: MorphBinding, sample: Float32Array, firstBinding: boolean) => void;
+) => (binding: MorphBinding, sample: Float32Array, firstBinding: boolean) => boolean;
 let _maskResolver: AnimationMaskResolver | null = null;
 /** @internal Install the animation-mask resolver (called by `createAnimationGroupMask`). */
 export function _installAnimationMaskResolver(resolver: AnimationMaskResolver): void {
@@ -357,8 +357,8 @@ export function createAnimationController(
                                       evaluateSampler(sampler, t, tc, false, morphUploadF32, 0);
                                       for (let bindingIndex = 0; bindingIndex < bindings.length; bindingIndex++) {
                                           const mb = bindings[bindingIndex]!;
-                                          if (_maskResolver !== null && maskActive) {
-                                              writeMaskedMorph!(mb, morphUploadF32, bindingIndex === 0);
+                                          if (_maskResolver !== null && maskActive && !writeMaskedMorph!(mb, morphUploadF32, bindingIndex === 0)) {
+                                              continue;
                                           }
                                           mb.weights.set(morphUploadF32.subarray(0, tc));
                                           // Write the weights array after the immutable header.

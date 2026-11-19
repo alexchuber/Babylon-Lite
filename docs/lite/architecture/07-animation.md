@@ -219,6 +219,7 @@ sampler once. Before the first binding, the resolver saves that sample. For each
 it combines held weights and retained original samples in the controller's upload
 scratch; the controller copies and uploads that result. The backup prevents one
 primitive's held values from changing another primitive's samples.
+Bindings with no retained weights skip CPU writeback and GPU upload.
 No sampler keys are rewritten and multi-primitive meshes resolve names independently.
 The resolver and writer stay behind the existing mask installation seam; scenes that
 never create a mask do not retain morph-mask code. Weighted morph mixing requires the

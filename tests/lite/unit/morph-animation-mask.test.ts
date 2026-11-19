@@ -49,7 +49,7 @@ describe("morph target animation masks", () => {
     });
 
     it("keeps node aliases and supports exclusion, disabled masks, and replacement names", () => {
-        const { group, manager, weights } = fixture("face");
+        const { group, manager, weights, writeBuffer } = fixture("face");
         const mask = createAnimationGroupMask(["face"]);
         group.mask = mask;
         updateAnimationManager(manager, 250);
@@ -58,6 +58,7 @@ describe("morph target animation masks", () => {
         mask.mode = AnimationGroupMaskMode.Exclude;
         updateAnimationManager(manager, 250);
         expect(Array.from(weights)).toEqual([0.25, 0.25]);
+        expect(writeBuffer).toHaveBeenCalledTimes(1);
 
         mask.names = ["browDown"];
         updateAnimationManager(manager, 250);
@@ -77,5 +78,17 @@ describe("morph target animation masks", () => {
         updateAnimationManager(manager, 500);
         expect(Array.from(bindings[0]!.weights)).toEqual([0.5, 0.75]);
         expect(Array.from(bindings[1]!.weights)).toEqual([0.25, 0.5]);
+    });
+
+    it("keeps the original sample when the first primitive is fully masked out", () => {
+        const { group, manager, bindings, writeBuffer } = fixture(undefined, [
+            ["other", "another"],
+            ["browStraight", "browDown"],
+        ]);
+        group.mask = createAnimationGroupMask(["browDown"]);
+        updateAnimationManager(manager, 500);
+        expect(Array.from(bindings[0]!.weights)).toEqual([0.25, 0.75]);
+        expect(Array.from(bindings[1]!.weights)).toEqual([0.25, 0.5]);
+        expect(writeBuffer).toHaveBeenCalledTimes(1);
     });
 });

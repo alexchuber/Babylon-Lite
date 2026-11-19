@@ -71,7 +71,7 @@ function resolveAnimationMask(
     out: Uint8Array,
     numNodes: number,
     morphBindings: readonly MorphBinding[]
-): (binding: MorphBinding, sample: Float32Array, firstBinding: boolean) => void {
+): (binding: MorphBinding, sample: Float32Array, firstBinding: boolean) => boolean {
     for (let i = 0; i < numNodes; i++) {
         out[i] = animationGroupMaskRetainsTarget(mask, nodeNames[i] ?? "") ? 0 : 1;
     }
@@ -98,10 +98,15 @@ function resolveAnimationMask(
                 original[i] = sample[i]!;
             }
         }
+        const indices = retained.get(binding)!;
+        if (indices.length === 0) {
+            return false;
+        }
         sample.set(binding.weights);
-        for (const index of retained.get(binding)!) {
+        for (const index of indices) {
             sample[index] = original[index]!;
         }
+        return true;
     };
 }
 
