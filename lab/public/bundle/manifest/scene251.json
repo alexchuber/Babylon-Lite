@@ -1,0 +1,24 @@
+{
+  "rawKB": 86.5,
+  "rawBytes": 88600,
+  "gzipKB": 37.4,
+  "ignoredRawKB": 0,
+  "runtimeChunks": [
+    "scene251-collect-pbr-bound-textures-CMXA5GTk.js",
+    "scene251-create-identity-mat4-JCJrTEGw.js",
+    "scene251-create-skeleton-D6Y-qFbo.js",
+    "scene251-generate-mipmaps-Cp6TWi-q.js",
+    "scene251-gltf-animation-iKaaKadH.js",
+    "scene251-gltf-feature-animations-C4xS3o-0.js",
+    "scene251-gltf-feature-registry-2GnQIgBo.js",
+    "scene251-gltf-feature-skeleton-6xllnJt-.js",
+    "scene251-gltf-glb-parser-CpOkI7G9.js",
+    "scene251-multilight-wgsl-BJJW4uJ6.js",
+    "scene251-pbr-flags-D6sBGIQF.js",
+    "scene251-pbr-renderable-CHWuawPB.js",
+    "scene251-render-target-signature-B-9UVrB_.js",
+    "scene251-skeleton-fragment-CeJZX7Pz.js",
+    "scene251-texture-acquire-CxMkIEC-.js",
+    "scene251.js"
+  ]
+}

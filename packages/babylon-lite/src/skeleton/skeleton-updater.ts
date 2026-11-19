@@ -21,7 +21,13 @@ const _boneTmp = new F32(16);
 /** Resolver that maps an {@link AnimationGroupMask} to per-node skip flags. Installed by
  *  `createAnimationGroupMask` (animation-group-mask.ts) on first use; stays null otherwise
  *  so the controller's masking branch tree-shakes for scenes that never mask. */
-type AnimationMaskResolver = (mask: AnimationGroupMask, nodeNames: readonly (string | undefined)[], out: Uint8Array, numNodes: number) => void;
+type AnimationMaskResolver = (
+    mask: AnimationGroupMask,
+    nodeNames: readonly (string | undefined)[],
+    out: Uint8Array,
+    numNodes: number,
+    morphBindings: readonly MorphBinding[]
+) => (binding: MorphBinding, sample: Float32Array, firstBinding: boolean) => void;
 let _maskResolver: AnimationMaskResolver | null = null;
 /** @internal Install the animation-mask resolver (called by `createAnimationGroupMask`). */
 export function _installAnimationMaskResolver(resolver: AnimationMaskResolver): void {
@@ -222,9 +228,10 @@ export function createAnimationController(
     let cLen = -1;
     let cMode = -1;
     let cDisabled = false;
+    let writeMaskedMorph: ReturnType<AnimationMaskResolver> | undefined;
 
     const _setMask = (mask: AnimationGroupMask | null): void => {
-        if (!mask || mask.disabled || !nodeNames || !_maskResolver) {
+        if (!mask || mask.disabled || !_maskResolver) {
             maskActive = false;
             return;
         }
@@ -241,7 +248,7 @@ export function createAnimationController(
         if (!maskedNodes) {
             maskedNodes = new U8(numNodes);
         }
-        _maskResolver(mask, nodeNames, maskedNodes, numNodes);
+        writeMaskedMorph = _maskResolver(mask, nodeNames ?? [], maskedNodes, numNodes, morphBindings);
         maskActive = true;
     };
 
@@ -323,7 +330,7 @@ export function createAnimationController(
                           // rest-pose TRS from step 1 (matches Babylon.js pausing masked targets).
                           // Gated on `_maskResolver` so the entire branch (and `maskActive` /
                           // `maskedNodes`) folds away for bundles that never create a mask.
-                          if (_maskResolver !== null && maskActive && ch.nodeIdx >= 0 && maskedNodes![ch.nodeIdx]) {
+                          if (_maskResolver !== null && maskActive && ch.path !== PATH_WEIGHTS && ch.nodeIdx >= 0 && maskedNodes![ch.nodeIdx]) {
                               continue;
                           }
                           const sampler = clip.samplers[ch.samplerIdx]!;
@@ -350,6 +357,9 @@ export function createAnimationController(
                                       evaluateSampler(sampler, t, tc, false, morphUploadF32, 0);
                                       for (let bindingIndex = 0; bindingIndex < bindings.length; bindingIndex++) {
                                           const mb = bindings[bindingIndex]!;
+                                          if (_maskResolver !== null && maskActive) {
+                                              writeMaskedMorph!(mb, morphUploadF32, bindingIndex === 0);
+                                          }
                                           mb.weights.set(morphUploadF32.subarray(0, tc));
                                           // Write the weights array after the immutable header.
                                           if (uploadGpu && !mb.runtimeMorphTargets?._disposed) {

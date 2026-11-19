@@ -9,6 +9,8 @@
 // away — they stay byte-identical.
 
 import { _installAnimationMaskResolver } from "../skeleton/skeleton-updater.js";
+import type { MorphBinding } from "./types.js";
+import { F32 } from "../engine/typed-arrays.js";
 
 /** Mode controlling how an {@link AnimationGroupMask} filters targets. */
 export enum AnimationGroupMaskMode {
@@ -22,7 +24,9 @@ export enum AnimationGroupMaskMode {
  * Filter applied to an {@link AnimationGroup} (via `group.mask`) that restricts which
  * targets the group animates, matched by target name.
  *
- * A target is identified by its name (the glTF node / bone name). The same mask can be
+ * A target is identified by its node/bone name or individual morph target name. A node
+ * name selects all morph weights on that node; a morph name selects that weight only.
+ * The same mask can be
  * reused across animation groups whose targets are named the same way. Matching is exact
  * and case-sensitive. Masked-out targets are left untouched and therefore stay at their
  * bind/rest pose (matching Babylon.js, which pauses those targets).
@@ -38,7 +42,7 @@ export enum AnimationGroupMaskMode {
 export interface AnimationGroupMask {
     /** How `names` is interpreted (Include vs Exclude). */
     mode: AnimationGroupMaskMode;
-    /** Target (node/bone) names listed by the mask. */
+    /** Target (node/bone or individual morph target) names listed by the mask. */
     names: string[];
     /** When true the mask is ignored and every target animates (default false). */
     disabled: boolean;
@@ -63,10 +67,44 @@ export function animationGroupMaskRetainsTarget(mask: AnimationGroupMask, name: 
 
 /** Resolver installed into the animation controller: fills `out[i]=1` for every node
  *  index `i` whose channels must be skipped (masked out), `0` for retained nodes. */
-function resolveAnimationMask(mask: AnimationGroupMask, nodeNames: readonly (string | undefined)[], out: Uint8Array, numNodes: number): void {
+function resolveAnimationMask(
+    mask: AnimationGroupMask,
+    nodeNames: readonly (string | undefined)[],
+    out: Uint8Array,
+    numNodes: number,
+    morphBindings: readonly MorphBinding[]
+): (binding: MorphBinding, sample: Float32Array, firstBinding: boolean) => void {
     for (let i = 0; i < numNodes; i++) {
         out[i] = animationGroupMaskRetainsTarget(mask, nodeNames[i] ?? "") ? 0 : 1;
     }
+    const retained = new Map<MorphBinding, number[]>();
+    let maxTargets = 0;
+    for (const binding of morphBindings) {
+        const nodeListed = mask.names.includes(nodeNames[binding.nodeIdx] ?? "");
+        const targetNames = binding.runtimeMorphTargets?.names;
+        const indices: number[] = [];
+        for (let i = 0; i < binding.targetCount; i++) {
+            const name = targetNames?.[i];
+            const listed = nodeListed || (name !== undefined && mask.names.includes(name));
+            if (listed === (mask.mode === AnimationGroupMaskMode.Include)) {
+                indices.push(i);
+            }
+        }
+        retained.set(binding, indices);
+        maxTargets = Math.max(maxTargets, binding.targetCount);
+    }
+    const original = new F32(maxTargets);
+    return (binding, sample, firstBinding) => {
+        if (firstBinding) {
+            for (let i = 0; i < binding.targetCount; i++) {
+                original[i] = sample[i]!;
+            }
+        }
+        sample.set(binding.weights);
+        for (const index of retained.get(binding)!) {
+            sample[index] = original[index]!;
+        }
+    };
 }
 
 /**

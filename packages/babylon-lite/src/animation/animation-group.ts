@@ -77,8 +77,8 @@ export interface AnimationGroup {
     /** Weighted contribution used by AnimationManager mixing (default 1). */
     weight: number;
     /** Optional include/exclude target-name mask. When set, only targets the mask retains
-     *  animate; masked-out targets stay at their bind/rest pose. Matched by glTF node /
-     *  bone name. See {@link createAnimationGroupMask}. To update an active mask, change
+     *  animate; masked-out morph weights keep their current values. Matched by glTF node /
+     *  bone name or individual morph target name. See {@link createAnimationGroupMask}. To update an active mask, change
      *  its `mode`/`disabled`, replace its `names` array, or reassign `group.mask`;
      *  in-place same-length edits of `names` are not picked up. */
     mask?: AnimationGroupMask;

@@ -205,6 +205,30 @@ export interface TargetedAnimation {
 
 ### AnimationGroupMask
 
+For imported morph-weight channels, `names` also accepts individual morph target names
+from `MorphTargetData.names`. Include mode animates a weight when either its source node
+name or its morph target name is listed. Exclude mode holds a weight when either name
+is listed. A node name remains a shorthand for all weights on that node. Unnamed
+targets retain node-name filtering; named targets on unnamed nodes remain addressable.
+Masked weights keep their current values, including values supplied by another group.
+TRS channels continue to match node/bone names only.
+
+The opt-in mask resolver compiles per-binding retained-weight indices and a reusable
+sample backup when the mask changes. The controller evaluates the original packed
+sampler once. Before the first binding, the resolver saves that sample. For each binding,
+it combines held weights and retained original samples in the controller's upload
+scratch; the controller copies and uploads that result. The backup prevents one
+primitive's held values from changing another primitive's samples.
+No sampler keys are rewritten and multi-primitive meshes resolve names independently.
+The resolver and writer stay behind the existing mask installation seam; scenes that
+never create a mask do not retain morph-mask code. Weighted morph mixing requires the
+separate weighted-mixer morph support; this change does not add that missing mixer.
+
+Focused coverage drives `createAnimationGroups`, `createAnimationGroupMask`, and
+`updateAnimationManager` with a fake GPU upload boundary. It checks named targets on
+an unnamed node, node aliases, exclusion, disabled masks, replacement names, and
+independently named primitive bindings.
+
 An optional include/exclude filter attached to a group via `group.mask`. When set, only the
 targets the mask **retains** animate; masked-out targets stay at their bind/rest pose (matching
 Babylon.js, which pauses those targets). Targets are matched by glTF node / bone **name** (exact,
