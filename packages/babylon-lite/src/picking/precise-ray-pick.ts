@@ -109,45 +109,9 @@ function intersectsBounds(bounds: LocalBounds, ray: Ray, maxDistance: number): b
     return true;
 }
 
-function intersectTriangle(ray: Ray, p0: Point3, p1: Point3, p2: Point3, maxDistance: number): { distance: number; bu: number; bv: number } | null {
-    const e1x = p1[0] - p0[0];
-    const e1y = p1[1] - p0[1];
-    const e1z = p1[2] - p0[2];
-    const e2x = p2[0] - p0[0];
-    const e2y = p2[1] - p0[1];
-    const e2z = p2[2] - p0[2];
-    const px = ray.direction[1] * e2z - ray.direction[2] * e2y;
-    const py = ray.direction[2] * e2x - ray.direction[0] * e2z;
-    const pz = ray.direction[0] * e2y - ray.direction[1] * e2x;
-    const determinant = e1x * px + e1y * py + e1z * pz;
-    if (Math.abs(determinant) < 1e-12) {
-        return null;
-    }
-
-    const inverseDeterminant = 1 / determinant;
-    const tx = ray.origin[0] - p0[0];
-    const ty = ray.origin[1] - p0[1];
-    const tz = ray.origin[2] - p0[2];
-    const vertex1Weight = (tx * px + ty * py + tz * pz) * inverseDeterminant;
-    if (vertex1Weight < -PICK_EPSILON || vertex1Weight > 1 + PICK_EPSILON) {
-        return null;
-    }
-
-    const qx = ty * e1z - tz * e1y;
-    const qy = tz * e1x - tx * e1z;
-    const qz = tx * e1y - ty * e1x;
-    const vertex2Weight = (ray.direction[0] * qx + ray.direction[1] * qy + ray.direction[2] * qz) * inverseDeterminant;
-    if (vertex2Weight < -PICK_EPSILON || vertex1Weight + vertex2Weight > 1 + PICK_EPSILON) {
-        return null;
-    }
-
-    const distance = (e2x * qx + e2y * qy + e2z * qz) * inverseDeterminant;
-    if (distance < 0 || distance > maxDistance) {
-        return null;
-    }
-    return { distance, bu: 1 - vertex1Weight - vertex2Weight, bv: vertex1Weight };
-}
-
+/** Nearest triangle the mesh-local ray hits (or the first one with `fastCheck`), by Möller–Trumbore.
+ *  Vertices are read straight from `positions` into scalars so a pick allocates nothing per triangle;
+ *  points are built only when a `trianglePredicate` needs them. */
 function pickMeshTriangles(
     positions: Float32Array,
     indices: Uint32Array,
@@ -161,30 +125,89 @@ function pickMeshTriangles(
         return null;
     }
 
-    let best: TriangleHit | null = null;
+    const trianglePredicate = options.trianglePredicate;
+    const originX = localRay.origin[0];
+    const originY = localRay.origin[1];
+    const originZ = localRay.origin[2];
+    const directionX = localRay.direction[0];
+    const directionY = localRay.direction[1];
+    const directionZ = localRay.direction[2];
+    let bestFaceId = -1;
+    let bestDistance = 0;
+    let bestBu = 0;
+    let bestBv = 0;
     for (let offset = 0; offset + 2 < indices.length; offset += 3) {
         const i0 = indices[offset]!;
         const i1 = indices[offset + 1]!;
         const i2 = indices[offset + 2]!;
-        if (i0 * 3 + 2 >= positions.length || i1 * 3 + 2 >= positions.length || i2 * 3 + 2 >= positions.length) {
+        const v0 = i0 * 3;
+        const v1 = i1 * 3;
+        const v2 = i2 * 3;
+        if (v0 + 2 >= positions.length || v1 + 2 >= positions.length || v2 + 2 >= positions.length) {
             continue;
         }
-        const p0: Point3 = [positions[i0 * 3]!, positions[i0 * 3 + 1]!, positions[i0 * 3 + 2]!];
-        const p1: Point3 = [positions[i1 * 3]!, positions[i1 * 3 + 1]!, positions[i1 * 3 + 2]!];
-        const p2: Point3 = [positions[i2 * 3]!, positions[i2 * 3 + 1]!, positions[i2 * 3 + 2]!];
-        if (options.trianglePredicate && !options.trianglePredicate(p0, p1, p2, localRay, i0, i1, i2)) {
+        if (
+            trianglePredicate &&
+            !trianglePredicate(
+                [positions[v0]!, positions[v0 + 1]!, positions[v0 + 2]!],
+                [positions[v1]!, positions[v1 + 1]!, positions[v1 + 2]!],
+                [positions[v2]!, positions[v2 + 1]!, positions[v2 + 2]!],
+                localRay,
+                i0,
+                i1,
+                i2
+            )
+        ) {
             continue;
         }
-        const hit = intersectTriangle(localRay, p0, p1, p2, (best?.distance ?? maxDistance) * directionScale);
-        if (!hit) {
+
+        const p0x = positions[v0]!;
+        const p0y = positions[v0 + 1]!;
+        const p0z = positions[v0 + 2]!;
+        const e1x = positions[v1]! - p0x;
+        const e1y = positions[v1 + 1]! - p0y;
+        const e1z = positions[v1 + 2]! - p0z;
+        const e2x = positions[v2]! - p0x;
+        const e2y = positions[v2 + 1]! - p0y;
+        const e2z = positions[v2 + 2]! - p0z;
+        const px = directionY * e2z - directionZ * e2y;
+        const py = directionZ * e2x - directionX * e2z;
+        const pz = directionX * e2y - directionY * e2x;
+        const determinant = e1x * px + e1y * py + e1z * pz;
+        if (Math.abs(determinant) < 1e-12) {
             continue;
         }
-        best = { distance: hit.distance / directionScale, faceId: offset / 3, bu: hit.bu, bv: hit.bv };
+
+        const inverseDeterminant = 1 / determinant;
+        const tx = originX - p0x;
+        const ty = originY - p0y;
+        const tz = originZ - p0z;
+        const vertex1Weight = (tx * px + ty * py + tz * pz) * inverseDeterminant;
+        if (vertex1Weight < -PICK_EPSILON || vertex1Weight > 1 + PICK_EPSILON) {
+            continue;
+        }
+
+        const qx = ty * e1z - tz * e1y;
+        const qy = tz * e1x - tx * e1z;
+        const qz = tx * e1y - ty * e1x;
+        const vertex2Weight = (directionX * qx + directionY * qy + directionZ * qz) * inverseDeterminant;
+        if (vertex2Weight < -PICK_EPSILON || vertex1Weight + vertex2Weight > 1 + PICK_EPSILON) {
+            continue;
+        }
+
+        const distance = (e2x * qx + e2y * qy + e2z * qz) * inverseDeterminant;
+        if (distance < 0 || distance > (bestFaceId >= 0 ? bestDistance : maxDistance) * directionScale) {
+            continue;
+        }
+        bestFaceId = offset / 3;
+        bestDistance = distance / directionScale;
+        bestBu = 1 - vertex1Weight - vertex2Weight;
+        bestBv = vertex1Weight;
         if (options.fastCheck) {
-            return best;
+            break;
         }
     }
-    return best;
+    return bestFaceId >= 0 ? { distance: bestDistance, faceId: bestFaceId, bu: bestBu, bv: bestBv } : null;
 }
 
 function instanceWorldMatrix(mesh: Mesh, thinInstanceIndex: number): Mat4 {
